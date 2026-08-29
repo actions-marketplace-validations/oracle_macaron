@@ -1,10 +1,15 @@
 Macaron GitHub Action
 =====================
 
+.. contents:: On This Page
+   :local:
+   :depth: 2
+
 Overview
 --------
 
 This document describes the composite GitHub Action defined in ``action.yaml`` at the repository root. The action uses the Macaron CLI to run supply-chain security analysis and policy verification from a GitHub Actions workflow.
+For the list of currently checked GitHub Actions security patterns, see the `GitHub Actions security analysis README <https://github.com/oracle/macaron/blob/main/src/macaron/code_analyzer/gha_security_analysis/README.md>`_.
 
 Quick usage
 -----------
@@ -17,14 +22,14 @@ When you use this action, you can reference it directly in your workflow. For a 
     analyze:
       runs-on: ubuntu-latest
       steps:
-        - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         - name: Run Macaron Security Analysis Action
-          uses: oracle/macaron@fda4dda04aa7228fcaba162804891806cf5a1375 # v0.22.0
+          uses: oracle/macaron@794eec32782979f577efb5ff71d585f683a3550f # v0.25.0
           with:
-            repo_path: 'https://github.com/example/project'
+            repo_path: ./
             policy_file: check-github-actions
-            policy_purl: 'pkg:github.com/example/project'
-            reports_retention_days: 90
+            policy_purl: 'pkg:github.com/example/project@.*'
+            reports_retention_days: 3
 
 By default, the action posts a human-friendly results summary to the GitHub Actions run page (job summary). If you upload the results like in this `workflow <https://github.com/oracle/macaron/blob/main/.github/workflows/macaron-analysis.yaml>`_, check this :ref:`documentation <detect-vuln-gh-actions-results>` to see how to read and understand them.
 
@@ -40,7 +45,7 @@ verification reads the matching ``macaron.db``.
 .. code-block:: yaml
 
   - name: Verify policy
-    uses: oracle/macaron@fda4dda04aa7228fcaba162804891806cf5a1375 # v0.22.0
+    uses: oracle/macaron@794eec32782979f577efb5ff71d585f683a3550f # v0.25.0
     with:
       policy_file: policy.dl
 

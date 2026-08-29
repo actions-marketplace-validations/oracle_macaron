@@ -14,7 +14,14 @@ from itertools import product
 from typing import cast
 
 from macaron import MACARON_PATH
-from macaron.code_analyzer.dataflow_analysis import core, evaluation, facts, github, models, printing
+from macaron.code_analyzer.dataflow_analysis import (  # pylint: disable=cyclic-import
+    core,
+    evaluation,
+    facts,
+    github,
+    models,
+    printing,
+)
 from macaron.errors import CallGraphError, ParseError
 from macaron.parsers import bashparser, bashparser_model
 
@@ -192,6 +199,27 @@ class BashScriptContext(core.Context):
         self, stdout_scope: core.ContextRef[facts.Scope], stdout_loc: facts.LocationSpecifier
     ) -> BashScriptContext:
         """Return a modified bash script context with the given stdout."""
+        return BashScriptContext(
+            self.outer_context,
+            self.filesystem,
+            self.env,
+            self.func_decls,
+            self.stdin_scope,
+            self.stdin_loc,
+            stdout_scope,
+            stdout_loc,
+            self.source_filepath,
+            self.gha_expr_map_items,
+        )
+
+    def with_stdout_stderr(
+        self, stdout_scope: core.ContextRef[facts.Scope], stdout_loc: facts.LocationSpecifier
+    ) -> BashScriptContext:
+        """Return a modified bash script context with the given stdout and stderr.
+
+        TODO currently stderr is not defined in BashScriptContext, so we cannot support here neither.
+        Add stderr to BashScriptContext to be able to support it here as well.
+        """
         return BashScriptContext(
             self.outer_context,
             self.filesystem,
@@ -595,17 +623,20 @@ def get_stdout_redirects(stmt: bashparser_model.Stmt, context: BashScriptContext
     """Extract the stdout redirects specified on the statement as a set of location expressions."""
     redirs: set[facts.Location] = set()
     for redir in stmt.get("Redirs", []):
-        if redir["Op"] in {
-            bashparser_model.RedirOperators.RdrOut.value,
-            bashparser_model.RedirOperators.RdrAll.value,
-            bashparser_model.RedirOperators.AppAll.value,
-            bashparser_model.RedirOperators.AppOut.value,
-        }:
-            if "Word" in redir:
-                redir_word = redir["Word"]
-                redir_val = convert_shell_word_to_value(redir_word, context)
-                if redir_val is not None:
-                    redirs.add(facts.Location(context.filesystem.ref, facts.Filesystem(redir_val[0])))
+        if (
+            redir["Op"]
+            in {
+                bashparser_model.RedirOperators.RdrOut.value,
+                bashparser_model.RedirOperators.RdrAll.value,
+                bashparser_model.RedirOperators.AppAll.value,
+                bashparser_model.RedirOperators.AppOut.value,
+            }
+            and "Word" in redir
+        ):
+            redir_word = redir["Word"]
+            redir_val = convert_shell_word_to_value(redir_word, context)
+            if redir_val is not None:
+                redirs.add(facts.Location(context.filesystem.ref, facts.Filesystem(redir_val[0])))
     return redirs
 
 
@@ -700,7 +731,7 @@ class BashStatementNode(core.InterpretationNode):
             for values_product_elem in values_product:
                 new_arg_vals: dict[int, list[facts.Value | None]] = {}
                 read_bindings_list: list[evaluation.ReadBindings] = []
-                for arg_index, value_index in zip(arg_indices_in_order, values_product_elem):
+                for arg_index, value_index in zip(arg_indices_in_order, values_product_elem, strict=True):
                     if value_index != -1:
                         expanded_vals, bindings = multitoken_resolved_arg_vals[arg_index][value_index]
                         read_bindings_list.append(bindings)
@@ -765,7 +796,11 @@ class BashStatementNode(core.InterpretationNode):
 
                     return {"default": build_pipe}
                 case bashparser_model.BinCmdOperators.PipeAll.value:
-                    pass
+
+                    def build_pipeall() -> core.Node:
+                        return BashPipeAllNode.create(cmd, self.context.get_non_owned())
+
+                    return {"default": build_pipeall}
                 case bashparser_model.BinCmdOperators.AndStmt.value:
 
                     def build_and() -> core.Node:
@@ -1265,6 +1300,113 @@ class BashPipeNode(core.ControlFlowGraphNode):
         return BashPipeNode(definition=pipe_cmd, lhs=lhs, rhs=rhs, context=pipe_context)
 
 
+class BashPipeAllNode(core.ControlFlowGraphNode):
+    """Control flow node representing a Bash pipe (``|&``) binary command.
+
+    Control flow structure consists of executing the left-hand side, followed by the right-hand side.
+    A pipe scope and location is introduced to model the piping of the
+    output from the first command to the input of the second command. Compared to
+    a normal pipe (``|``), ``|&`` pipes both stdout and stderr (file descriptors 1 and 2)
+    of the left command into stdin of the right.
+    """
+
+    #: Parsed pipe all binary command AST.
+    definition: bashparser_model.BinaryCmd
+    #: Left-hand side (first) command.
+    lhs: BashStatementNode
+    #: Right-hand side (second) command.
+    rhs: BashStatementNode
+    #: Pipe context.
+    context: core.ContextRef[BashPipeContext]
+    #: Control flow graph.
+    _cfg: core.ControlFlowGraph
+
+    def __init__(
+        self,
+        definition: bashparser_model.BinaryCmd,
+        lhs: BashStatementNode,
+        rhs: BashStatementNode,
+        context: core.ContextRef[BashPipeContext],
+    ) -> None:
+        """Initialize Bash pipe all node.
+
+        Typically, construction should be done via the create function rather than using this constructor directly.
+
+        Parameters
+        ----------
+        definition: bashparser_model.BinaryCmd
+            Parsed pipe all binary command AST.
+        lhs: BashStatementNode
+            Left-hand side (first) command.
+        rhs: BashStatementNode
+            Right-hand side (second) command.
+        context: core.ContextRef[BashPipeContext]
+            Pipe context.
+        """
+        super().__init__()
+        self.definition = definition
+        self.lhs = lhs
+        self.rhs = rhs
+        self.context = context
+
+        self._cfg = core.ControlFlowGraph(self.lhs)
+        self._cfg.add_successor(self.lhs, core.DEFAULT_EXIT, self.rhs)
+        self._cfg.add_successor(self.rhs, core.DEFAULT_EXIT, core.DEFAULT_EXIT)
+
+    def children(self) -> Iterator[core.Node]:
+        """Yield the subcommands."""
+        yield self.lhs
+        yield self.rhs
+
+    def get_entry(self) -> core.Node:
+        """Return the entry node (the lhs node)."""
+        return self._cfg.get_entry()
+
+    def get_successors(self, node: core.Node, exit_type: core.ExitType) -> set[core.Node | core.ExitType]:
+        """Return the successor for a given node.
+
+        Returns a propagated early exit of the same type in the case of a BashExit or BashReturn exit type.
+        """
+        if isinstance(exit_type, (BashExit, BashReturn)):
+            return {exit_type}
+        return self._cfg.get_successors(node, core.DEFAULT_EXIT)
+
+    def get_exit_state_transfer_filter(self) -> core.StateTransferFilter:
+        """Return state transfer filter to clear scopes owned by this node after this node exits."""
+        return core.ExcludedScopesStateTransferFilter(core.get_owned_scopes(self.context))
+
+    def get_printable_properties_table(self) -> dict[str, set[tuple[str | None, str]]]:
+        """Return a properties table containing the line number and scopes."""
+        result: dict[str, set[tuple[str | None, str]]] = {}
+        result["line num (in script)"] = {(None, str(self.definition["Pos"]["Line"]))}
+        printing.add_context_owned_scopes_to_properties_table(result, self.context)
+        return result
+
+    @staticmethod
+    def create(
+        pipe_cmd: bashparser_model.BinaryCmd, context: core.NonOwningContextRef[BashScriptContext]
+    ) -> BashPipeAllNode:
+        """Create Bash pipe all node from pipe binary command AST.
+
+        Parameters
+        ----------
+        pipe_cmd: bashparser_model.BinaryCmd
+            Parsed pipe binary command AST.
+        context: core.NonOwningContextRef[BashScriptContext]
+            Bash script context.
+        """
+        pipe_context = core.OwningContextRef(BashPipeContext.create(context))
+        piped_from_context = core.NonOwningContextRef(
+            context.ref.with_stdout_stderr(pipe_context.ref.pipe_scope.get_non_owned(), pipe_context.ref.pipe_loc)
+        )
+        piped_to_context = core.NonOwningContextRef(
+            context.ref.with_stdin(pipe_context.ref.pipe_scope.get_non_owned(), pipe_context.ref.pipe_loc)
+        )
+        lhs = BashStatementNode(pipe_cmd["X"], piped_from_context)
+        rhs = BashStatementNode(pipe_cmd["Y"], piped_to_context)
+        return BashPipeAllNode(definition=pipe_cmd, lhs=lhs, rhs=rhs, context=pipe_context)
+
+
 class BashAndNode(core.ControlFlowGraphNode):
     """Control flow node representing a Bash AND ("&&") binary command.
 
@@ -1736,15 +1878,13 @@ def is_simple_var_read(param_exp: bashparser_model.ParamExp) -> bool:
     """Return whether expression is a simple env var read e.g. $ENV_VAR."""
     if param_exp.get("Excl", False) or param_exp.get("Length", False) or param_exp.get("Width", False):
         return False
-    if (
+    return not (
         "Index" in param_exp
         or "Slice" in param_exp
         or "Repl" in param_exp
         or "Names" in param_exp
         or "Exp" in param_exp
-    ):
-        return False
-    return True
+    )
 
 
 def parse_env_var_read_word_part(part: bashparser_model.WordPart, allow_dbl_quoted: bool) -> str | None:

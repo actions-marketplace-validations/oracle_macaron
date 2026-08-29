@@ -10,7 +10,15 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from graphlib import TopologicalSorter
 
-from macaron.code_analyzer.dataflow_analysis import bash, core, evaluation, facts, github_expr, models, printing
+from macaron.code_analyzer.dataflow_analysis import (  # pylint: disable=cyclic-import
+    bash,
+    core,
+    evaluation,
+    facts,
+    github_expr,
+    models,
+    printing,
+)
 from macaron.errors import CallGraphError
 from macaron.parsers import github_workflow_model
 
@@ -541,7 +549,7 @@ class GitHubActionsNormalJobNode(core.ControlFlowGraphNode):
         self.context = context
 
         self._cfg = core.ControlFlowGraph.create_from_sequence(
-            list(filter(core.node_is_not_none, [self.matrix_block, self.env_block] + self.steps + [self.output_block]))
+            list(filter(core.node_is_not_none, [self.matrix_block, self.env_block, *self.steps, self.output_block]))
         )
 
     def children(self) -> Iterator[core.Node]:

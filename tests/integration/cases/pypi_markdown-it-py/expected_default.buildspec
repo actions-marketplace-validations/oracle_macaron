@@ -1,5 +1,5 @@
 {
-    "macaron_version": "0.20.0",
+    "macaron_version": "0.23.0",
     "group_id": null,
     "artifact_id": "markdown-it-py",
     "version": "4.0.0",
@@ -14,19 +14,33 @@
     "purl": "pkg:pypi/markdown-it-py@4.0.0",
     "language": "python",
     "build_tools": [
-        "flit"
+        "flit",
+        "pip"
     ],
     "build_commands": [
-        [
-            "flit",
-            "build"
-        ]
+        {
+            "build_tool": "flit",
+            "command": [
+                "flit",
+                "build"
+            ],
+            "build_config_path": "pyproject.toml",
+            "confidence_score": 1.0
+        }
     ],
     "has_binaries": false,
-    "build_requires": {
-        "flit": "==3.12.0",
-        "flit_core": "<4,>=3.4"
-    },
+    "build_requires": [
+        {
+            "name": "flit",
+            "version": "==3.12.0",
+            "installer": "pip"
+        },
+        {
+            "name": "flit_core",
+            "version": "<4,>=3.4",
+            "installer": "pip"
+        }
+    ],
     "build_backends": [
         "flit_core.buildapi"
     ],

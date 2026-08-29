@@ -1,13 +1,12 @@
-# Copyright (c) 2022 - 2023, Oracle and/or its affiliates. All rights reserved.
+# Copyright (c) 2022 - 2026, Oracle and/or its affiliates. All rights reserved.
 # Licensed under the Universal Permissive License v 1.0 as shown at https://oss.oracle.com/licenses/upl/.
 
-"""
-This module test DatabaseManager.
-"""
+"""This module test DatabaseManager."""
 
 import os
 import sqlite3
 from collections.abc import Iterable
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -27,7 +26,7 @@ class ORMMappedTable(Base):
 
     __tablename__ = "_test_orm_table"
 
-    id = Column(Integer, primary_key=True, autoincrement=True)  # noqa: A003 pylint # ignore=invalid-name
+    id = Column(Integer, primary_key=True, autoincrement=True)
     value = Column(String)
 
 
@@ -39,11 +38,13 @@ def db_man() -> Iterable:
     """Set up the database and ensure it is empty."""
     db_manager = DatabaseManager(DB_PATH, base=Base)
     con = sqlite3.connect(DB_PATH)
-    with con:
+    with closing(con), con:
         con.execute("drop table if exists _test_orm_table;")
         con.execute("drop view if exists test_orm_table;")
         con.commit()
+
     yield db_manager
+    db_manager.engine.dispose()
     os.remove(DB_PATH)
 
 
@@ -55,7 +56,10 @@ def db_man() -> Iterable:
     ],
 )
 def test_orm_mapping(
-    db_man: DatabaseManager, identifier: int, test_value: str, expect: bool  # pylint: disable=redefined-outer-name
+    db_man: DatabaseManager,  # pylint: disable=redefined-outer-name
+    identifier: int,
+    test_value: str,
+    expect: bool,
 ) -> None:
     """Create a table and add rows."""
     db_man.create_tables()
@@ -65,7 +69,7 @@ def test_orm_mapping(
 
     query = "select * from _test_orm_table;"
     con = sqlite3.connect(DB_PATH)
-    with con:
+    with closing(con), con:
         cursor = con.execute(query)
         rows = cursor.fetchall()
         assert (str(rows) == str([(identifier, test_value)])) == expect

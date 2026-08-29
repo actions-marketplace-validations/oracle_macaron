@@ -1,13 +1,12 @@
 # Copyright (c) 2025 - 2026, Oracle and/or its affiliates. All rights reserved.
 # Licensed under the Universal Permissive License v 1.0 as shown at https://oss.oracle.com/licenses/upl/.
 
-"""
-Test the logic for dockerfile generation to rebuild PyPI packages.
-"""
+"""Test the logic for dockerfile generation to rebuild PyPI packages."""
 
 import pytest
 
-from macaron.build_spec_generator.common_spec.base_spec import BaseBuildSpecDict
+from macaron.build_spec_generator.common_spec.base_spec import BaseBuildSpecDict, SpecBuildCommandDict
+from macaron.build_spec_generator.dockerfile import pypi_dockerfile_output
 from macaron.build_spec_generator.dockerfile.pypi_dockerfile_output import gen_dockerfile
 
 
@@ -29,8 +28,18 @@ def fixture_base_build_spec() -> BaseBuildSpecDict:
             "language": "python",
             "has_binaries": False,
             "build_tools": ["pip"],
-            "build_commands": [["python", "-m", "build"]],
-            "build_requires": {"setuptools": "==80.9.0", "wheel": ""},
+            "build_commands": [
+                SpecBuildCommandDict(
+                    build_tool="pip",
+                    command=["python", "-m", "build"],
+                    build_config_path="pyproject.toml",
+                    confidence_score=1.0,
+                )
+            ],
+            "build_requires": [
+                {"name": "setuptools", "version": "==80.9.0", "installer": "pip"},
+                {"name": "wheel", "installer": "pip"},
+            ],
             "build_backends": ["setuptools.build_meta"],
             "upstream_artifacts": {
                 "wheels": [
@@ -46,6 +55,23 @@ def fixture_base_build_spec() -> BaseBuildSpecDict:
     )
 
 
-def test_successful_generation(snapshot: str, pypi_build_spec: BaseBuildSpecDict) -> None:
-    """Ensure that dockerfile is correctly generated for pypi_build_spec"""
+def test_successful_generation(
+    monkeypatch: pytest.MonkeyPatch, snapshot: str, pypi_build_spec: BaseBuildSpecDict
+) -> None:
+    """Ensure that dockerfile is correctly generated for pypi_build_spec."""
+    monkeypatch.setattr(pypi_dockerfile_output, "get_latest_cpython_patch", lambda _major, _minor: "3.9.25")
+    assert gen_dockerfile(pypi_build_spec) == snapshot
+
+
+def test_maturin_binary_package_generation(snapshot: str, pypi_build_spec: BaseBuildSpecDict) -> None:
+    """Ensure a Dockerfile is generated for a Maturin-backed binary package."""
+    pypi_build_spec["has_binaries"] = True
+    pypi_build_spec["build_backends"] = ["maturin"]
+    pypi_build_spec["build_requires"] = [
+        {"name": "maturin", "version": ">=1,<2", "installer": "pip"},
+        {"name": "rustup", "installer": "bootstrap"},
+        {"name": "rust", "installer": "rustup"},
+        {"name": "pyo3", "version": "==0.24.0", "installer": "cargo"},
+    ]
+
     assert gen_dockerfile(pypi_build_spec) == snapshot

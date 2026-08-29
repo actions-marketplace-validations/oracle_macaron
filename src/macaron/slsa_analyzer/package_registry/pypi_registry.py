@@ -6,6 +6,8 @@
 from __future__ import annotations
 
 import bisect
+import copy
+import fnmatch
 import hashlib
 import logging
 import os
@@ -28,7 +30,7 @@ from packaging.utils import InvalidWheelFilename, parse_wheel_filename
 from packaging.version import InvalidVersion, Version
 
 from macaron.config.defaults import defaults
-from macaron.errors import ConfigurationError, InvalidHTTPResponseError, SourceCodeError, WheelTagError
+from macaron.errors import ConfigurationError, InvalidHTTPResponseError, SourceCodeError
 from macaron.json_tools import json_extract
 from macaron.malware_analyzer.datetime_parser import parse_datetime
 from macaron.slsa_analyzer.package_registry.package_registry import PackageRegistry
@@ -48,7 +50,7 @@ logger: logging.Logger = logging.getLogger(__name__)
 
 
 def _handle_temp_dir_clean(function: Callable, path: str, onerror: tuple) -> None:
-    raise SourceCodeError(f"Error removing with shutil. function={function}, " f"path={path}, excinfo={onerror}")
+    raise SourceCodeError(f"Error removing with shutil. function={function}, path={path}, excinfo={onerror}")
 
 
 class PyPIRegistry(PackageRegistry):
@@ -208,6 +210,7 @@ class PyPIRegistry(PackageRegistry):
             logger.debug(error_message)
         try:
             shutil.rmtree(directory, onerror=_handle_temp_dir_clean)
+            logger.debug("Successfully cleaned up temporary directory %s.", directory)
         except SourceCodeError as tempdir_exception:
             tempdir_exception_msg = (
                 f"Unable to cleanup temporary directory {directory} for source code: {tempdir_exception}"
@@ -266,26 +269,45 @@ class PyPIRegistry(PackageRegistry):
         source_file = os.path.join(temp_dir, file_name)
         timeout = defaults.getint("downloads", "timeout", fallback=120)
         size_limit = defaults.getint("downloads", "max_download_size", fallback=10000000)
-        if not download_file_with_size_limit(url, {}, source_file, timeout, size_limit):
-            self.cleanup_sourcecode_directory(temp_dir, "Could not download the file.")
+
+        download_succeeded = False
+        try:
+            download_succeeded = download_file_with_size_limit(url, {}, source_file, timeout, size_limit)
+        except requests.exceptions.RequestException as error:
+            self.cleanup_sourcecode_directory(
+                temp_dir, f"Error downloading source code from file {file_name}: {error}", error
+            )
+        if not download_succeeded:
+            self.cleanup_sourcecode_directory(temp_dir, f"Error downloading source code from file {file_name}.")
 
         if not tarfile.is_tarfile(source_file):
             self.cleanup_sourcecode_directory(temp_dir, f"Unable to extract source code from file {file_name}")
 
         try:
             with tarfile.open(source_file, "r:gz") as sourcecode_tar:
-                sourcecode_tar.extractall(temp_dir, filter="data")
+                members = sourcecode_tar.getmembers()
+                if members and all(
+                    member.name == package_name or member.name.startswith(f"{package_name}/") for member in members
+                ):
+                    # Most sdists wrap their contents in a single package-version directory.
+                    # Strip that wrapper during extraction so the returned temp directory
+                    # contains the package files directly and cleanup removes the whole tree.
+                    members_to_extract = []
+                    for member in members:
+                        if member.name == package_name:
+                            continue
+                        stripped_member = copy.copy(member)
+                        stripped_member.name = member.name.removeprefix(f"{package_name}/")
+                        members_to_extract.append(stripped_member)
+                    members = members_to_extract
+
+                sourcecode_tar.extractall(temp_dir, members=members, filter="data")
         except tarfile.TarError as tar_error:
             self.cleanup_sourcecode_directory(
                 temp_dir, f"Error extracting source code tar file: {tar_error}", tar_error
             )
 
         os.remove(source_file)
-
-        extracted_dir = os.listdir(temp_dir)
-        if len(extracted_dir) == 1 and extracted_dir[0] == package_name:
-            # Structure used package name and version as top-level directory.
-            temp_dir = os.path.join(temp_dir, extracted_dir[0])
 
         logger.debug("Temporary download and unzip of %s stored in %s", file_name, temp_dir)
         return temp_dir
@@ -321,8 +343,15 @@ class PyPIRegistry(PackageRegistry):
         timeout = defaults.getint("downloads", "timeout", fallback=120)
         size_limit = defaults.getint("downloads", "max_download_size", fallback=10000000)
 
-        if not download_file_with_size_limit(url, {}, wheel_file, timeout, size_limit):
-            self.cleanup_sourcecode_directory(temp_dir, "Could not download the file.")
+        download_succeeded = False
+        try:
+            download_succeeded = download_file_with_size_limit(url, {}, wheel_file, timeout, size_limit)
+        except requests.exceptions.RequestException as error:
+            self.cleanup_sourcecode_directory(
+                temp_dir, f"Error downloading wheel from file {file_name}: {error}", error
+            )
+        if not download_succeeded:
+            self.cleanup_sourcecode_directory(temp_dir, f"Error downloading wheel from file {file_name}.")
 
         # Wheel is a zip
         if not zipfile.is_zipfile(wheel_file):
@@ -338,7 +367,7 @@ class PyPIRegistry(PackageRegistry):
                     if member.filename.endswith("METADATA"):
                         members.append(member)
                 # Intended suppression. The tool is unable to see that .extractall is being called with a filter
-                zip_file.extractall(temp_dir, members)  # nosec B202:tarfile_unsafe_members
+                zip_file.extractall(temp_dir, members)  # noqa: S202
         except zipfile.BadZipFile as bad_zip:
             self.cleanup_sourcecode_directory(temp_dir, f"Error extracting wheel: {bad_zip}", bad_zip)
 
@@ -544,7 +573,7 @@ class PyPIRegistry(PackageRegistry):
             if releases:
                 # Find smallest requirement satisfying parsed_requirement.name
                 version_tuples: list[tuple[str, Version]] = []
-                for version in releases.keys():
+                for version in releases:
                     try:
                         version_name = str(version)
                         parsed_version = Version(version_name)
@@ -624,9 +653,7 @@ class PyPIInspectorAsset:
 
     def __bool__(self) -> bool:
         """Determine if this inspector object is empty."""
-        if (self.package_sdist_link or self.package_whl_links) and self.package_link_reachability:
-            return True
-        return False
+        return bool((self.package_sdist_link or self.package_whl_links) and self.package_link_reachability)
 
     @staticmethod
     def get_structure(pypi_inspector_url: str) -> list[str] | None:
@@ -842,13 +869,14 @@ class PyPIPackageJsonAsset:
                     return configured_source_url
         return None
 
-    def get_wheel_url(self, tag: str = "none-any") -> str | None:
-        """Get url of wheel corresponding to specified tag.
+    def get_wheel_url(self, wheel_tag_pattern: str = "*-none-any") -> str | None:
+        """Get the URL of a wheel matching the requested tag pattern.
 
         Parameters
         ----------
-        tag: str
-            Wheel tag to match. Defaults to none-any.
+        wheel_tag_pattern: str
+            Shell-style pattern matched against parsed wheel tags. The default
+            selects pure ``none-any`` wheels.
 
         Returns
         -------
@@ -867,12 +895,17 @@ class PyPIPackageJsonAsset:
             try:
                 self.package_upload_time = datetime.strptime(distribution.get("upload_time") or "", "%Y-%m-%dT%H:%M:%S")
             except ValueError:
-                logging.debug("Could not parse the uploaded datetime: %s", distribution.get("upload_time") or "")
+                logger.debug("Could not parse the uploaded datetime: %s", distribution.get("upload_time") or "")
             # Only examine wheels
             if distribution.get("packagetype") != "bdist_wheel":
                 continue
             file_name: str = distribution.get("filename") or ""
-            if not file_name.endswith(f"{tag}.whl"):
+            try:
+                _, _, _, tags = parse_wheel_filename(file_name)
+            except InvalidWheelFilename:
+                logger.debug("Could not parse wheel name %s.", file_name)
+                continue
+            if not any(fnmatch.fnmatch(str(tag), wheel_tag_pattern) for tag in tags):
                 continue
             self.wheel_filename = file_name
             # Continue to getting url
@@ -883,7 +916,7 @@ class PyPIPackageJsonAsset:
                         distribution.get("upload_time") or "", "%Y-%m-%dT%H:%M:%S"
                     )
                 except ValueError:
-                    logging.debug("Could not parse the uploaded datetime: %s", distribution.get("upload_time") or "")
+                    logger.debug("Could not parse the uploaded datetime: %s", distribution.get("upload_time") or "")
                 try:
                     parsed_url = urllib.parse.urlparse(wheel_url)
                 except ValueError:
@@ -934,21 +967,19 @@ class PyPIPackageJsonAsset:
 
         Raises
         ------
-        WheelTagError
-            If download_binaries is True
         SourceCodeError
             If we are unable to download the requested wheel
         """
-        if download_binaries:
-            raise WheelTagError("Macaron does not currently support analysis of non-pure Python wheels.")
-        if not self.download_wheel():
+        if not self.download_wheel(download_binaries):
             raise SourceCodeError("Unable to download requested wheel.")
-        yield
-        if self.wheel_path:
-            # Name for cleanup_sourcecode_directory could be refactored here
-            PyPIRegistry.cleanup_sourcecode_directory(self.wheel_path)
+        try:
+            yield
+        finally:
+            if self.wheel_path:
+                # Name for cleanup_sourcecode_directory could be refactored here
+                PyPIRegistry.cleanup_sourcecode_directory(self.wheel_path)
 
-    def download_wheel(self) -> bool:
+    def download_wheel(self, download_binaries: bool = False) -> bool:
         """Download and extract wheel metadata to a temporary directory.
 
         Returns
@@ -956,7 +987,11 @@ class PyPIPackageJsonAsset:
         bool
             ``True`` if the wheel is downloaded and extracted successfully; ``False`` if not.
         """
-        url = self.get_wheel_url()
+        url = (
+            self.get_wheel_url("*-linux_x86_64") or self.get_wheel_url("*-manylinux*_x86_64")
+            if download_binaries
+            else self.get_wheel_url()
+        )
         if url:
             try:
                 self.wheel_path = self.pypi_registry.download_package_wheel(url)
@@ -996,9 +1031,11 @@ class PyPIPackageJsonAsset:
         """Download and cleanup source code of the package with a context manager."""
         if not self.download_sourcecode():
             raise SourceCodeError("Unable to download package source code.")
-        yield
-        if self.package_sourcecode_path:
-            PyPIRegistry.cleanup_sourcecode_directory(self.package_sourcecode_path)
+        try:
+            yield
+        finally:
+            if self.package_sourcecode_path:
+                PyPIRegistry.cleanup_sourcecode_directory(self.package_sourcecode_path)
 
     def download_sourcecode(self) -> bool:
         """Get the source code of the package and store it in a temporary directory.
@@ -1093,11 +1130,7 @@ class PyPIPackageJsonAsset:
         if not os.path.isabs(path):
             path = os.path.join(self.package_sourcecode_path, path)
 
-        if not os.path.exists(path):
-            # Could not find a file at that path
-            return False
-
-        return True
+        return os.path.exists(path)
 
     def iter_sourcecode(self) -> Iterator[tuple[str, bytes]]:
         """
@@ -1120,10 +1153,7 @@ class PyPIPackageJsonAsset:
 
         for root, _directories, files in os.walk(self.package_sourcecode_path):
             for file in files:
-                if root == ".":
-                    root_path = os.getcwd() + os.linesep
-                else:
-                    root_path = root
+                root_path = os.getcwd() + os.linesep if root == "." else root
                 filepath = os.path.join(root_path, file)
 
                 with open(filepath, "rb") as handle:
