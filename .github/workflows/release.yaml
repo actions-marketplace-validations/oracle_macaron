@@ -13,7 +13,7 @@ on:
 permissions:
   contents: read
 env:
-  ARTIFACT_NAME: artifact-ubuntu-latest-python-3.11
+  ARTIFACT_NAME: artifact-ubuntu-24.04-python-3.11
   # This is the username and email for the user who commits and pushes the release
   # commit. In an organisation that should be a dedicated devops account.
   USER_NAME: behnazh-w
@@ -33,13 +33,13 @@ jobs:
   bump:
     needs: check
     if: github.ref == 'refs/heads/release'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
 
     - name: Check out repository
-      uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         fetch-depth: 0
         token: ${{ secrets.REPO_ACCESS_TOKEN }}
@@ -108,14 +108,14 @@ jobs:
       release-url: ${{ steps.release-info.outputs.release-url }}
       image-name: ${{ steps.push-docker.outputs.image-name }}
       image-digest: ${{ steps.push-docker.outputs.image-digest }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: write # To publish release notes.
       packages: write # To push the Docker image.
     steps:
 
     - name: Check out repository
-      uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         fetch-depth: 0
 
@@ -299,13 +299,13 @@ jobs:
   # publish_provenance:
   #   needs: [release, provenance]
   #   name: Publish provenance
-  #   runs-on: ubuntu-latest
+  #   runs-on: ubuntu-24.04
   #   permissions:
   #     contents: write # To publish release notes.
   #   steps:
 
   #   - name: Check out repository
-  #     uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+  #     uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
   #     with:
   #       fetch-depth: 0
 
@@ -331,5 +331,5 @@ jobs:
     with:
       # TODO: use ${{ env.ARTIFACT_NAME }} when this issue is addressed:
       # https://github.com/actions/runner/issues/2394.
-      artifact-name: artifact-ubuntu-latest-python-3.11
+      artifact-name: artifact-ubuntu-24.04-python-3.11
       artifact-sha256: ${{ needs.build.outputs.artifacts-sha256 }}
